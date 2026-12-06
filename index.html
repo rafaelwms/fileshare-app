@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FileShare</title>
+<style>
+  :root { color-scheme: light dark; --accent: #3b7cf0; --line: #8884; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 32px 16px; }
+  #drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 40px 16px; text-align: center; cursor: pointer; }
+  #drop.over, #drop:hover, #drop:focus-within { border-color: var(--accent); }
+  #files { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  input[type=password] { width: 100%; padding: 10px; margin-bottom: 12px; font: inherit; }
+  ul { list-style: none; padding: 0; }
+  li { border-bottom: 1px solid var(--line); padding: 10px 0; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .name { flex: 1; overflow-wrap: anywhere; }
+  .info { font-size: .85em; opacity: .7; }
+  .error .info { color: #e0483e; opacity: 1; }
+  progress { width: 100%; accent-color: var(--accent); }
+  button { font: inherit; padding: 6px 12px; cursor: pointer; }
+  #send { width: 100%; padding: 12px; background: var(--accent); color: #fff; border: 0; border-radius: 8px; }
+  #send:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<h1>FileShare</h1>
+<input type="password" id="password" placeholder="Senha de envio" hidden>
+<label id="drop">
+  <input type="file" id="files" multiple>
+  <strong>Clique para escolher arquivos</strong><br>ou arraste-os para cá
+</label>
+<ul id="list"></ul>
+<button id="send" disabled>Enviar</button>
+
+<script>
+const $ = id => document.getElementById(id);
+const queue = [];
+let config = { chunkSize: 16 * 1024 * 1024 };
+let sending = false;
+
+const ready = fetch('api/config').then(r => r.json()).then(c => {
+  config = c;
+  $('password').hidden = !c.passwordRequired;
+});
+
+function formatSize(n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+function addFiles(files) {
+  for (const file of files) {
+    const li = document.createElement('li');
+    li.innerHTML = '<div class="row"><span class="name"></span><button>Remover</button></div>' +
+                   '<progress max="1" value="0"></progress><div class="info"></div>';
+    li.querySelector('.name').textContent = file.name;
+    li.querySelector('.info').textContent = formatSize(file.size);
+    const item = { file, li, state: 'pending' };
+    li.querySelector('button').onclick = () => {
+      item.state = 'removed';
+      item.xhr?.abort();
+      queue.splice(queue.indexOf(item), 1);
+      li.remove();
+      refresh();
+    };
+    queue.push(item);
+    $('list').append(li);
+  }
+  refresh();
+}
+
+function refresh() {
+  $('send').disabled = sending || !queue.some(i => i.state === 'pending' || i.state === 'error');
+}
+
+// O id fica salvo no navegador pra retomar o envio mesmo depois de recarregar a página.
+function uploadKey(file) {
+  return `fileshare:${file.name}:${file.size}:${file.lastModified}`;
+}
+function uploadId(file) {
+  let id = localStorage.getItem(uploadKey(file));
+  if (!id) {
+    id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(uploadKey(file), id);
+  }
+  return id;
+}
+
+function request(item, method, url, body, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = item.xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.setRequestHeader('X-Upload-Password', encodeURIComponent($('password').value));
+    if (typeof body === 'string') xhr.setRequestHeader('Content-Type', 'application/json');
+    if (onProgress) xhr.upload.onprogress = e => onProgress(e.loaded);
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status < 300) return resolve(data);
+      reject(Object.assign(new Error(data.error || `Erro ${xhr.status}`), { status: xhr.status }));
+    };
+    xhr.onerror = () => reject(new Error('Falha de conexão'));
+    xhr.onabort = () => reject(new Error('Cancelado'));
+    xhr.send(body);
+  });
+}
+
+async function upload(item) {
+  const { file, li } = item;
+  const bar = li.querySelector('progress');
+  const info = li.querySelector('.info');
+  const url = `api/uploads/${uploadId(file)}`;
+  let failures = 0, state = null, startedAt, startOffset;
+  item.state = 'sending';
+  li.classList.remove('error');
+
+  const show = loaded => {
+    bar.value = file.size ? loaded / file.size : 1;
+    const speed = (loaded - startOffset) / ((Date.now() - startedAt) / 1000 || 1);
+    const left = speed > 0 ? Math.ceil((file.size - loaded) / speed) : 0;
+    const eta = left > 60 ? `${Math.ceil(left / 60)} min` : `${left} s`;
+    info.textContent = `${formatSize(loaded)} de ${formatSize(file.size)} · ${formatSize(speed)}/s · faltam ${eta}`;
+  };
+
+  while (item.state === 'sending') {
+    try {
+      if (!state) {
+        state = await request(item, 'PUT', url, JSON.stringify({ name: file.name, size: file.size }));
+        startedAt = Date.now();
+        startOffset = state.offset;
+      }
+      if (state.done) {
+        item.state = 'done';
+        bar.value = 1;
+        info.textContent = `Enviado como "${state.saved_as}" · ${formatSize(file.size)}`;
+        li.querySelector('button').textContent = 'Ocultar';
+        localStorage.removeItem(uploadKey(file));
+        return;
+      }
+      const offset = state.offset;
+      state = await request(item, 'PATCH', `${url}?offset=${offset}`,
+        file.slice(offset, offset + config.chunkSize), sent => show(offset + sent));
+      failures = 0;
+    } catch (err) {
+      if (item.state !== 'sending') return;
+      state = null;  // pergunta ao servidor de onde continuar
+      const fatal = [400, 401, 413, 507].includes(err.status);
+      if (fatal || ++failures > 8) {
+        item.state = 'error';
+        li.classList.add('error');
+        info.textContent = `${err.message}. Clique em Enviar para tentar de novo.`;
+        return;
+      }
+      info.textContent = `${err.message}. Tentando novamente…`;
+      await new Promise(r => setTimeout(r, Math.min(1000 * 2 ** failures, 30000)));
+    }
+  }
+}
+
+$('send').onclick = async () => {
+  sending = true;
+  refresh();
+  await ready;
+  queue.forEach(i => { if (i.state === 'error') i.state = 'pending'; });
+  let item;
+  while ((item = queue.find(i => i.state === 'pending'))) await upload(item);
+  sending = false;
+  refresh();
+};
+
+$('files').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+for (const type of ['dragover', 'dragleave', 'drop']) {
+  document.addEventListener(type, e => {
+    e.preventDefault();
+    $('drop').classList.toggle('over', type === 'dragover');
+    if (type === 'drop') addFiles(e.dataTransfer.files);
+  });
+}
+window.onbeforeunload = e => { if (sending) e.preventDefault(); };
+</script>
+</body>
+</html>

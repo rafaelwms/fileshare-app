@@ -1,0 +1,21 @@
+services:
+  fileshare:
+    image: ghcr.io/wmsservices/fileshare-app:latest
+    container_name: fileshare
+    ports:
+      - "8090:8080"
+    restart: unless-stopped
+    # Dono dos arquivos recebidos. Pra não ficarem como root, defina PUID/PGID
+    # (saída de `id -u` e `id -g`) e garanta que a pasta pertença a esse usuário.
+    user: "${PUID:-0}:${PGID:-0}"
+    environment:
+      UPLOAD_PASSWORD: "${UPLOAD_PASSWORD:-}" # vazio = qualquer um pode enviar
+    volumes:
+      - ${UPLOAD_DIR:-./uploads}:/data # os arquivos caem aqui, no servidor
+    networks:
+      - wms-net
+
+networks:
+  wms-net:
+    external: true
+    name: wms-network
