@@ -1,6 +1,6 @@
 services:
   fileshare:
-    image: ghcr.io/wmsservices/fileshare-app:latest
+    image: ghcr.io/rafaelwms/fileshare-app:latest
     container_name: fileshare
     ports:
       - "8090:8080"
@@ -12,10 +12,11 @@ services:
       UPLOAD_PASSWORD: "${UPLOAD_PASSWORD:-}" # vazio = qualquer um pode enviar
     volumes:
       - ${UPLOAD_DIR:-./uploads}:/data # os arquivos caem aqui, no servidor
-    networks:
-      - wms-net
+# Casualmente, a rede está comentada. Se quiser usar a rede externa, descomente as linhas acima e abaixo.
+#    networks:
+#      - wms-net
 
-networks:
-  wms-net:
-    external: true
-    name: wms-network
+#networks:
+#  wms-net:
+#    external: true
+#    name: wms-network
