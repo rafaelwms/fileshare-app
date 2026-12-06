@@ -7,7 +7,7 @@ set -e # Para o script se der erro
 #   - gh auth login                          (pra limpar versões antigas do pacote)
 
 REGISTRY="ghcr.io"
-USERNAME="wmsservices"
+USERNAME="rafaelwms"
 REPO_NAME="fileshare-app"
 FULL_TAG="${REGISTRY}/${USERNAME}/${REPO_NAME}:latest"
 
