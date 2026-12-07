@@ -2,27 +2,30 @@
 FileShare - envio de arquivos direto pro servidor.
 
 Os arquivos são enviados em pedaços (chunks) e gravados em DATA_DIR. Um envio
-interrompido continua de onde parou. Não há listagem nem download: o site só recebe.
+interrompido continua de onde parou. A página /arquivos (senha própria) lista e baixa.
 """
 import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
 import unicodedata
 from collections import defaultdict
+from functools import wraps
 from pathlib import Path
 from urllib.parse import unquote
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, session
 from waitress import serve
 
 APP_ROOT = Path(__file__).parent.resolve()
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 PARTIAL_DIR = DATA_DIR / ".partial"
 PASSWORD = os.environ.get("UPLOAD_PASSWORD", "")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")  # vazio = /arquivos desativado
 CHUNK_SIZE = int(os.environ.get("CHUNK_SIZE_MB", 16)) * 1024 * 1024
 PARTIAL_TTL = int(os.environ.get("PARTIAL_TTL_DAYS", 7)) * 86400
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
@@ -31,6 +34,8 @@ PARTIAL_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = CHUNK_SIZE
+app.secret_key = secrets.token_bytes(32)  # reiniciar o servidor encerra as sessões
+app.config.update(SESSION_COOKIE_NAME="fileshare_admin", SESSION_COOKIE_SAMESITE="Strict")
 
 locks = defaultdict(threading.Lock)  # um por envio
 publish_lock = threading.Lock()
@@ -88,7 +93,9 @@ def status(upload_id, meta):
 
 @app.before_request
 def check_password():
-    if PASSWORD and request.path.startswith("/api/") and request.path != "/api/config":
+    path = request.path
+    if PASSWORD and path.startswith("/api/") and path != "/api/config" \
+            and not path.startswith("/api/admin/"):
         sent = unquote(request.headers.get("X-Upload-Password", ""))
         if not hmac.compare_digest(sent.encode(), PASSWORD.encode()):
             return error("Senha incorreta", 401)
@@ -157,6 +164,80 @@ def append_chunk(upload_id):
         if current + len(chunk) == meta["size"]:
             finish(upload_id, meta)
         return status(upload_id, meta)
+
+
+def admin_only(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not ADMIN_PASSWORD or not session.get("admin"):
+            return error("Acesso restrito", 401)
+        return view(*args, **kwargs)
+    return wrapper
+
+
+@app.post("/api/admin/login")
+def login():
+    if not ADMIN_PASSWORD:
+        return error("Página desativada: defina ADMIN_PASSWORD no servidor", 403)
+    data = request.get_json(silent=True)
+    sent = str(data.get("password", "")) if isinstance(data, dict) else ""
+    if not hmac.compare_digest(sent.encode(), ADMIN_PASSWORD.encode()):
+        time.sleep(1)  # atrasa tentativa e erro
+        return error("Senha incorreta", 401)
+    session["admin"] = True
+    return "", 204
+
+
+@app.post("/api/admin/logout")
+def logout():
+    session.clear()
+    return "", 204
+
+
+def downloadable(path):
+    return not path.name.startswith(".") and not path.is_symlink() and path.is_file()
+
+
+@app.get("/api/admin/files")
+@admin_only
+def list_files():
+    uploading, files = [], []
+    for meta_file in PARTIAL_DIR.glob("*.json"):
+        try:
+            meta = json.loads(meta_file.read_text())
+            if "saved_as" in meta:
+                continue
+            part = meta_file.with_suffix(".part").stat()
+        except (OSError, ValueError):  # envio terminou ou está sendo gravado agora
+            continue
+        uploading.append({"name": meta["name"], "size": meta["size"], "received": part.st_size,
+                          "idle": max(0, time.time() - part.st_mtime)})
+    for path in DATA_DIR.iterdir():
+        try:
+            if downloadable(path):
+                info = path.stat()
+                files.append({"name": path.name, "size": info.st_size, "modified": info.st_mtime})
+        except OSError:
+            continue
+    uploading.sort(key=lambda u: u["idle"])
+    files.sort(key=lambda f: f["modified"], reverse=True)
+    return jsonify({"uploading": uploading, "files": files,
+                    "free": shutil.disk_usage(DATA_DIR).free})
+
+
+@app.get("/api/admin/files/<name>")
+@admin_only
+def download(name):
+    if not downloadable(DATA_DIR / name):
+        return error("Arquivo não encontrado", 404)
+    # conditional=True atende Range, então o navegador consegue retomar o download
+    return send_from_directory(DATA_DIR, name, as_attachment=True, conditional=True,
+                               mimetype="application/octet-stream")
+
+
+@app.get("/arquivos")
+def files_page():
+    return send_from_directory(APP_ROOT, "arquivos.html")
 
 
 @app.get("/")

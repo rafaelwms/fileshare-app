@@ -8,7 +8,7 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir flask waitress
 
-COPY index.html server.py ./
+COPY index.html arquivos.html server.py ./
 
 ENV DATA_DIR=/data
 VOLUME /data

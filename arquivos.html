@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FileShare · Arquivos</title>
+<style>
+  :root { color-scheme: light dark; --accent: #3b7cf0; --line: #8884; }
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 32px 16px; }
+  input, button { font: inherit; padding: 8px 12px; }
+  form { display: flex; gap: 8px; }
+  [hidden] { display: none !important; }
+  input { flex: 1; min-width: 0; }
+  button { cursor: pointer; }
+  ul { list-style: none; padding: 0; }
+  li { border-bottom: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+  .info { font-size: .85em; opacity: .7; }
+  progress { width: 100%; accent-color: var(--accent); }
+  .error { color: #e0483e; }
+</style>
+</head>
+<body>
+<h1>Arquivos</h1>
+<form id="login" hidden>
+  <input type="password" id="password" placeholder="Senha dos arquivos" autocomplete="current-password" required>
+  <button>Entrar</button>
+</form>
+<p id="message" class="error"></p>
+<main id="panel" hidden>
+  <h2>Em andamento</h2>
+  <ul id="uploading"></ul>
+  <h2>Disponíveis</h2>
+  <ul id="files"></ul>
+  <p class="info" id="free"></p>
+  <button id="logout">Sair</button>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let timer;
+
+function formatSize(n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+function element(tag, props = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+}
+
+function fill(list, items, empty) {
+  list.replaceChildren(...(items.length ? items : [element('li', { className: 'info' }, empty)]));
+}
+
+function showLogin() {
+  $('panel').hidden = true;
+  $('login').hidden = false;
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const response = await fetch('api/admin/files', { cache: 'no-store' });
+    if (response.status === 401) return showLogin();
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    $('login').hidden = true;
+    $('panel').hidden = false;
+    $('message').textContent = '';
+
+    fill($('uploading'), data.uploading.map(u => element('li', {},
+      element('div', {}, u.name),
+      element('progress', { max: u.size || 1, value: u.received }),
+      element('div', { className: 'info' },
+        `${formatSize(u.received)} de ${formatSize(u.size)} (${Math.floor(100 * u.received / (u.size || 1))}%) · ` +
+        (u.idle < 120 ? 'enviando' : `parado há ${Math.floor(u.idle / 60)} min`))
+    )), 'Nenhum envio em andamento.');
+
+    fill($('files'), data.files.map(f => element('li', {},
+      element('a', { href: `api/admin/files/${encodeURIComponent(f.name)}`, download: f.name }, f.name),
+      element('div', { className: 'info' },
+        `${formatSize(f.size)} · ${new Date(f.modified * 1000).toLocaleString('pt-BR')}`)
+    )), 'Nenhum arquivo ainda.');
+
+    $('free').textContent = `Espaço livre no servidor: ${formatSize(data.free)}`;
+  } catch {
+    $('message').textContent = 'Sem resposta do servidor. Tentando novamente…';
+  }
+  timer = setTimeout(refresh, 3000);
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  $('message').textContent = '';
+  const response = await fetch('api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('password').value }),
+  });
+  if (!response.ok) {
+    $('message').textContent = (await response.json()).error;
+    return;
+  }
+  $('password').value = '';
+  refresh();
+};
+
+$('logout').onclick = async () => {
+  await fetch('api/admin/logout', { method: 'POST' });
+  clearTimeout(timer);
+  showLogin();
+};
+
+refresh();
+</script>
+</body>
+</html>

@@ -10,6 +10,7 @@ services:
     user: "${PUID:-0}:${PGID:-0}"
     environment:
       UPLOAD_PASSWORD: "${UPLOAD_PASSWORD:-}" # vazio = qualquer um pode enviar
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}" # senha da página /arquivos; vazio = desativada
     volumes:
       - ${UPLOAD_DIR:-./uploads}:/data # os arquivos caem aqui, no servidor
 # Casualmente, a rede está comentada. Se quiser usar a rede externa, descomente as linhas acima e abaixo.
